@@ -1,5 +1,6 @@
 // Flash-Next model step: host prep of a chunk, the per-layer pass over a chunk or a batched step, speculative accept.
 #include "fn_model.hpp"
+#include "core/pinned_host_cuda.hpp"
 #include "reply_step.hpp"
 #include "debug.hpp"
 #include <cstdio>
@@ -445,7 +446,7 @@ std::unique_ptr<Device<float>> step_impl(DecodeModel & self, const std::vector<i
                     if (!full_graphs.head_in) full_graphs.head_in = std::make_unique<Device<__half>>(size_t(DecodeModel::FullStepGraphs::kMaxN) * h);
                     if (spec || greedy_head) {
                         if (!full_graphs.d_verify_ids) full_graphs.d_verify_ids = std::make_unique<Device<uint32_t>>(DecodeModel::FullStepGraphs::kMaxN);
-                        if (!full_graphs.h_verify_ids) ck(cudaHostAlloc(&full_graphs.h_verify_ids, size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(uint32_t), cudaHostAllocDefault));
+                        if (!full_graphs.h_verify_ids) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_verify_ids), size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(uint32_t)));
                         if (cp.head_argmax_uses_topk16()) {
                             const size_t scr_f = (tqllm_cuda::u4h_topk16_scratch_bytes(DecodeModel::FullStepGraphs::kMaxN) + 3) / 4;
                             if (!full_graphs.head_scr || full_graphs.head_scr->count < scr_f) full_graphs.head_scr = std::make_unique<Device<float>>(scr_f);
@@ -463,18 +464,18 @@ std::unique_ptr<Device<float>> step_impl(DecodeModel & self, const std::vector<i
                             size_t(DecodeModel::FullStepGraphs::kMaxN) * size_t(DecodeModel::FullStepGraphs::kSampleMaxCand));
                         if (!full_graphs.d_filter_topk) full_graphs.d_filter_topk = std::make_unique<Device<tqllm_cuda::FilterCand>>(
                             size_t(DecodeModel::FullStepGraphs::kMaxN) * size_t(DecodeModel::FullStepGraphs::kSampleTopkMax));
-                        if (!full_graphs.h_sample_params) ck(cudaHostAlloc(&full_graphs.h_sample_params, 3 * sizeof(float), cudaHostAllocDefault));
-                        if (!full_graphs.h_filter_cnt) ck(cudaHostAlloc(&full_graphs.h_filter_cnt, size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(int), cudaHostAllocDefault));
-                        if (!full_graphs.h_filter_cand) ck(cudaHostAlloc(&full_graphs.h_filter_cand, size_t(DecodeModel::FullStepGraphs::kSampleMaxCand) * sizeof(tqllm_cuda::FilterCand), cudaHostAllocDefault));
-                        if (!full_graphs.h_filter_topk) ck(cudaHostAlloc(&full_graphs.h_filter_topk,
-                            size_t(DecodeModel::FullStepGraphs::kMaxN) * size_t(DecodeModel::FullStepGraphs::kSampleTopkMax) * sizeof(tqllm_cuda::FilterCand), cudaHostAllocDefault));
+                        if (!full_graphs.h_sample_params) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_sample_params), 3 * sizeof(float)));
+                        if (!full_graphs.h_filter_cnt) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_filter_cnt), size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(int)));
+                        if (!full_graphs.h_filter_cand) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_filter_cand), size_t(DecodeModel::FullStepGraphs::kSampleMaxCand) * sizeof(tqllm_cuda::FilterCand)));
+                        if (!full_graphs.h_filter_topk) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_filter_topk),
+                            size_t(DecodeModel::FullStepGraphs::kMaxN) * size_t(DecodeModel::FullStepGraphs::kSampleTopkMax) * sizeof(tqllm_cuda::FilterCand)));
                     }
                 }
                 if (tree_mode) {
                     if (!full_graphs.d_par) full_graphs.d_par = std::make_unique<Device<int>>(DecodeModel::FullStepGraphs::kMaxN);
                     if (!full_graphs.d_dep) full_graphs.d_dep = std::make_unique<Device<int>>(DecodeModel::FullStepGraphs::kMaxN);
-                    if (!full_graphs.h_par) ck(cudaHostAlloc(&full_graphs.h_par, size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(int), cudaHostAllocDefault));
-                    if (!full_graphs.h_dep) ck(cudaHostAlloc(&full_graphs.h_dep, size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(int), cudaHostAllocDefault));
+                    if (!full_graphs.h_par) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_par), size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(int)));
+                    if (!full_graphs.h_dep) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_dep), size_t(DecodeModel::FullStepGraphs::kMaxN) * sizeof(int)));
                 }
                 for (int p = 0; p < 2; ++p)
                     if (!full_graphs.pp[p] || full_graphs.pp[p]->count < size_t(DecodeModel::FullStepGraphs::kMaxN) * width)
@@ -483,7 +484,7 @@ std::unique_ptr<Device<float>> step_impl(DecodeModel & self, const std::vector<i
                     (void) cp.blas();
                     self.loop_scratch.ensure(DecodeModel::FullStepGraphs::kMaxN, width, c.hc, lad->max_rank());
                     if (!full_graphs.d_think_mask) full_graphs.d_think_mask = std::make_unique<Device<uint8_t>>(DecodeModel::FullStepGraphs::kMaxN);
-                    if (!full_graphs.h_think_mask) ck(cudaHostAlloc(&full_graphs.h_think_mask, size_t(DecodeModel::FullStepGraphs::kMaxN), cudaHostAllocDefault));
+                    if (!full_graphs.h_think_mask) ck(tqllm::pin_host(reinterpret_cast<void **>(&full_graphs.h_think_mask), size_t(DecodeModel::FullStepGraphs::kMaxN)));
                 }
                 for (int sl = fg_lo; sl < fg_hi; ++sl) {
                     const int phys = self.phys_layer(sl);
@@ -918,6 +919,8 @@ std::unique_ptr<Device<float>> step_impl(DecodeModel & self, const std::vector<i
 
 void DecodeModel::step_outer(const std::vector<std::vector<int>> & chunks, const std::function<void(size_t, const Device<float> &)> & done) {
     require(!chunks.empty() && !loop_on() && g_arena && !spec && !cp.rt.hot_map && !cp.run.split && !(cap_layers && cap_out), "layer-outer prefill: unsupported setup");
+    // Shrink Group 1's res_keep before Group 2+ prep so it does not stack on top of k.wide + de + k.wide_b.
+    if (res_keep && res_keep->count > size_t(64) * width) { PersistentAlloc keep; res_keep.reset(); res_keep = std::make_unique<Device<float>>(size_t(64) * width); }
     const int sub = std::max(16, cp.rt.sub_req > 0 ? std::min(cp.run.tune.sub, cp.rt.sub_req) : cp.run.tune.sub);
     struct Chunk { int n = 0, pos = 0; bool bf16 = false; std::unique_ptr<Device<float>> wide, ple; std::unique_ptr<Device<__nv_bfloat16>> wide_b; };
     std::vector<Chunk> ck_(chunks.size());
@@ -929,18 +932,20 @@ void DecodeModel::step_outer(const std::vector<std::vector<int>> & chunks, const
         HostPrep prep = take_prep(tokens);  // the first chunk's started ahead (spec_begin), the others' made here
         spec_pos0 = position; spec_n = k.n; spec_hist0 = prep.hist0;
         PersistentAlloc keep;
-        Device<float> de(size_t(k.n) * h);
-        if (prep.embedding.empty() && cp.gpu_embd() && img_rows.empty() && !keep_embeddings) {
-            Device<int> d_toks(size_t(k.n));
-            d_toks.put(tokens);
-            tqllm_cuda::fn_gather_embd_rows_f32(cp.gpu_embd_type(), cp.gpu_embd(), d_toks.p, de.p, h, k.n, cp.gpu_embd_vocab(), nullptr);
-        } else {
-            tqllm::flashnext::fill_prompt_rows(prep.embedding, keep_embeddings ? prompt_emb.p.get() + size_t(position) * h : nullptr, [&] {
-                return cp.file("token_embd.weight").gather_rows("token_embd.weight", std::vector<uint64_t>(tokens.begin(), tokens.end())); });
-            de.put(prep.embedding);
-        }
         k.wide = std::make_unique<Device<float>>(size_t(width) * k.n);
-        tqllm_cuda::hc_init(de.p, k.wide->p, h, c.hc, k.n, nullptr);
+        {
+            Device<float> de(size_t(k.n) * h);
+            if (prep.embedding.empty() && cp.gpu_embd() && img_rows.empty() && !keep_embeddings) {
+                Device<int> d_toks(size_t(k.n));
+                d_toks.put(tokens);
+                tqllm_cuda::fn_gather_embd_rows_f32(cp.gpu_embd_type(), cp.gpu_embd(), d_toks.p, de.p, h, k.n, cp.gpu_embd_vocab(), nullptr);
+            } else {
+                tqllm::flashnext::fill_prompt_rows(prep.embedding, keep_embeddings ? prompt_emb.p.get() + size_t(position) * h : nullptr, [&] {
+                    return cp.file("token_embd.weight").gather_rows("token_embd.weight", std::vector<uint64_t>(tokens.begin(), tokens.end())); });
+                de.put(prep.embedding);
+            }
+            tqllm_cuda::hc_init(de.p, k.wide->p, h, c.hc, k.n, nullptr);
+        }
         k.ple = std::make_unique<Device<float>>(prep.ple.size()); k.ple->put(prep.ple);
         k.bf16 = prefill_wide_bf16(std::min(sub, k.n));
         if (k.bf16) {

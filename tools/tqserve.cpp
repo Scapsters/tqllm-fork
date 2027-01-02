@@ -325,6 +325,8 @@ std::pair<int, std::string> embed_request(tqllm::PplxEmbedder & m, const tqllm::
 int serve_embeddings(const std::string & model_path, const tqllm::Tokenizer & tokenizer, const std::string & host, int port,
                      const std::string & name, const std::string & api_key, const tqllm::EngineOptions & engine,
                      uint64_t idle_exit_seconds) {
+    if (engine.exact_strict && engine.prefill_fp8 == 1)
+        throw std::invalid_argument("--exact strict refused --prefill-fp8 on (remove --prefill-fp8 on or use --exact off)");
     if (engine.exact && engine.prefill_fp8 == 1)
         std::cerr << "tqserve: WARN --exact on with --prefill-fp8 on: keeping BF16 prefill (pass --exact off --prefill-fp8 on for FP8)\n";
     ListenerGuard listener;  // declared before model so the port stays bound until GPU memory is released
@@ -450,6 +452,7 @@ void observe_result(const std::shared_ptr<tqserve::Monitor::Request> & observati
 
 int main(int argc, char ** argv) {
     if (argc == 2 && std::string(argv[1]) == "--version") { std::printf("tqserve %s\n", TQLLM_COMMIT); return 0; }  // the engine commit (/health "engine")
+    tqllm::hold_std_fds();
     tqllm::check_env_flags("tqserve");
 #if TQLLM_WITH_CUDA
     tqserve::free_mb_probe() = [] {  // CUDA only: Metal has no free-memory query, and a fake "0 MB" misled (issue #24)
@@ -1118,6 +1121,10 @@ int main(int argc, char ** argv) {
                 try { default_kwargs = tqllm::parse_json(template_kwargs_text); } catch (const std::exception & e) { std::cerr << "tqserve: --chat-template-kwargs: " << e.what() << "\n"; return 2; }
             }
             std::cerr << "tqserve: chat template: Jinja (" << src.size() << " bytes), llama.cpp's engine\n";
+            if (tqserve::template_uses_current_date(src) && !(default_kwargs.kind == tqllm::Json::Object && default_kwargs.get("current_date"))) {
+                std::cerr << "tqserve: chat template: puts today's date into the prompt, so the same question can get another answer on another day; "
+                             "fix the date with --chat-template-kwargs '{\"current_date\":\"YYYY-MM-DD\"}'\n";
+            }
             const auto te = tqserve::detect_template_effort(src);
             template_effort = te.has_effort;
             template_has_max = te.has_max;
@@ -1515,7 +1522,7 @@ int main(int argc, char ** argv) {
                         return result;
                     };
                     if (tqserve::chat_budget_eligible(parsed) && parsed.thinking_budget > 0 && static_cast<uint32_t>(parsed.thinking_budget) < parsed.max_tokens) {
-                        tqserve::Scheduler::BudgetScope budget_guard(scheduler.get());
+                        tqserve::Scheduler::BudgetScope budget_guard(scheduler.get(), parsed);
                         const bool muse_ch = tqserve::serve_options().muse_channels;
                         const auto base_ids = parsed.prompt_ids.empty()
                             ? tqserve::encode_prompt_cached(tokenizer, parsed.prompt_text,
@@ -1627,7 +1634,7 @@ int main(int argc, char ** argv) {
                             }
                         }
                     } else if (tqserve::chat_budget_eligible(parsed) && parsed.thinking_budget > 0 && static_cast<uint32_t>(parsed.thinking_budget) < parsed.max_tokens) {
-                        tqserve::Scheduler::BudgetScope budget_guard(scheduler.get());
+                        tqserve::Scheduler::BudgetScope budget_guard(scheduler.get(), parsed);
                         // thinking budget (Qwen's method): think for at most N tokens; if still open at the budget cap,
                         // append forced-close token IDs (no re-tokenization of Phase 1 text) and continue in Phase 2.
                         const bool muse_ch = tqserve::serve_options().muse_channels;
